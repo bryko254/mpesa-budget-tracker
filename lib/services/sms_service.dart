@@ -24,8 +24,9 @@ class SmsService {
   /// Check if SMS permissions are already granted
   Future<bool> hasSmsPermissions() async {
     try {
-      bool? smsPermission = await _telephony.requestSmsPermissions;
-      return smsPermission ?? false;
+      final smsGranted = await Permission.sms.isGranted;
+      final phoneGranted = await Permission.phone.isGranted;
+      return smsGranted && phoneGranted;
     } catch (e) {
       print('Error checking SMS permissions: $e');
       return false;
@@ -41,10 +42,6 @@ class SmsService {
 
       List<SmsMessage> messages = await _telephony.getInboxSms(
         columns: [SmsColumn.BODY, SmsColumn.DATE, SmsColumn.ADDRESS],
-        filter: SmsFilter.where(SmsColumn.ADDRESS)
-            .equals('MPESA')
-            .or(SmsColumn.ADDRESS)
-            .equals('M-PESA'),
         sortOrder: [OrderBy(SmsColumn.DATE, sort: Sort.DESC)],
       );
 
@@ -72,15 +69,11 @@ class SmsService {
 
       List<SmsMessage> messages = await _telephony.getInboxSms(
         columns: [SmsColumn.BODY, SmsColumn.DATE, SmsColumn.ADDRESS],
-        filter: SmsFilter.where(SmsColumn.ADDRESS)
-            .equals('MPESA')
-            .or(SmsColumn.ADDRESS)
-            .equals('M-PESA')
-            .and(SmsColumn.DATE)
+        filter: SmsFilter.where(SmsColumn.DATE)
             .greaterThan(timestamp.toString()),
         sortOrder: [OrderBy(SmsColumn.DATE, sort: Sort.DESC)],
       );
-
+      
       return messages;
     } catch (e) {
       print('Error getting recent M-Pesa messages: $e');
@@ -92,10 +85,7 @@ class SmsService {
   void listenForNewSms(Function(SmsMessage) onNewMessage) {
     _telephony.listenIncomingSms(
       onNewMessage: (SmsMessage message) {
-        // Only process M-Pesa messages
-        if (message.address == 'MPESA' || message.address == 'M-PESA') {
-          onNewMessage(message);
-        }
+        onNewMessage(message);
       },
       listenInBackground: true,
     );

@@ -13,6 +13,8 @@ class MpesaTransaction {
   final String reference;
   final double balance;
   final String category;
+  final String? subType;
+  final String? recipientNumber;
 
   MpesaTransaction({
     this.id,
@@ -24,6 +26,8 @@ class MpesaTransaction {
     this.reference = '',
     this.balance = 0.0,
     this.category = 'Others',
+    this.subType,
+    this.recipientNumber,
   });
 
   // Convert to Map for database storage
@@ -59,6 +63,8 @@ class MpesaTransaction {
       reference: map['reference'] ?? '',
       balance: map['balance']?.toDouble() ?? 0.0,
       category: map['category'] ?? 'Others',
+      subType: null,
+      recipientNumber: null,
     );
   }
 
@@ -73,6 +79,8 @@ class MpesaTransaction {
     String? reference,
     double? balance,
     String? category,
+    String? subType,
+    String? recipientNumber,
   }) {
     return MpesaTransaction(
       id: id ?? this.id,
@@ -84,6 +92,8 @@ class MpesaTransaction {
       reference: reference ?? this.reference,
       balance: balance ?? this.balance,
       category: category ?? this.category,
+      subType: subType ?? this.subType,
+      recipientNumber: recipientNumber ?? this.recipientNumber,
     );
   }
 
@@ -121,6 +131,12 @@ class MpesaTransaction {
         return '🧾';
       case MpesaTransactionType.buygoods:
         return '🛒';
+      case MpesaTransactionType.airtimePurchase:
+        return '📞';
+      case MpesaTransactionType.bundlePurchase:
+        return '📶';
+      case MpesaTransactionType.fuliza:
+        return '🏦';
       default:
         return '💸';
     }
@@ -139,6 +155,8 @@ class MpesaTransaction {
         return '⚡';
       case 'communication':
         return '📱';
+      case 'data & airtime':
+        return '📶';
       case 'education':
         return '📚';
       case 'healthcare':
@@ -174,7 +192,9 @@ class MpesaTransaction {
         other.date == date &&
         other.reference == reference &&
         other.balance == balance &&
-        other.category == category;
+        other.category == category &&
+        other.subType == subType &&
+        other.recipientNumber == recipientNumber;
   }
 
   @override
@@ -187,6 +207,8 @@ class MpesaTransaction {
         date.hashCode ^
         reference.hashCode ^
         balance.hashCode ^
-        category.hashCode;
+        category.hashCode ^
+        subType.hashCode ^
+        recipientNumber.hashCode;
   }
 }

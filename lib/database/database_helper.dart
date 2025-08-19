@@ -118,6 +118,11 @@ class DatabaseHelper {
   // ==================== TRANSACTION OPERATIONS ====================
   
   Future<int> insertTransaction(MpesaTransaction transaction) async {
+    // Validate transaction data
+    if (!_validateTransaction(transaction)) {
+      throw ArgumentError('Invalid transaction data');
+    }
+    
     final db = await database;
     
     // Insert transaction
@@ -127,13 +132,51 @@ class DatabaseHelper {
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
     
-    // Update category spent amount
-    await _updateCategorySpentAmount(transaction.category);
-    
-    // Update budget spent amounts
-    await _updateBudgetSpentAmounts();
+    // Only update category spent amount for expense transactions
+    if (transaction.type == TransactionType.expense) {
+      await _updateCategorySpentAmount(transaction.category);
+      
+      // Update budget spent amounts that include this category
+      await _updateBudgetSpentAmounts();
+    }
     
     return transactionId;
+  }
+
+  /// Check whether a transaction already exists to avoid duplicates
+  Future<bool> transactionExists({String? reference, DateTime? date, double? amount, String? description}) async {
+    final db = await database;
+    
+    // First try by reference if available and valid
+    if (reference != null && reference.isNotEmpty && !reference.startsWith('REF')) {
+      final List<Map<String, dynamic>> result = await db.rawQuery(
+        'SELECT 1 FROM transactions WHERE reference = ? LIMIT 1',
+        [reference],
+      );
+      if (result.isNotEmpty) return true;
+    }
+
+    // Check for exact amount, date and description match (within 1 minute)
+    if (date != null && amount != null && amount > 0.0) {
+      final startTime = date.subtract(Duration(minutes: 1)).millisecondsSinceEpoch;
+      final endTime = date.add(Duration(minutes: 1)).millisecondsSinceEpoch;
+      
+      String query = 'SELECT 1 FROM transactions WHERE amount = ? AND date BETWEEN ? AND ?';
+      List<dynamic> params = [amount, startTime, endTime];
+      
+      // If description is provided, include it in the check
+      if (description != null && description.isNotEmpty) {
+        query += ' AND description = ?';
+        params.add(description);
+      }
+      
+      query += ' LIMIT 1';
+      
+      final List<Map<String, dynamic>> result = await db.rawQuery(query, params);
+      if (result.isNotEmpty) return true;
+    }
+
+    return false;
   }
 
   Future<List<MpesaTransaction>> getTransactions({
@@ -206,12 +249,37 @@ class DatabaseHelper {
   Future<int> updateTransaction(MpesaTransaction transaction) async {
     final db = await database;
     
-    return await db.update(
+    // Get the old transaction to handle category changes
+    final oldTransaction = await getTransactionById(transaction.id!);
+    
+    int result = await db.update(
       'transactions',
       transaction.toMap(),
       where: 'id = ?',
       whereArgs: [transaction.id],
     );
+    
+    if (result > 0) {
+      // If category changed, update both old and new categories
+      if (oldTransaction != null && oldTransaction.category != transaction.category) {
+        if (oldTransaction.type == TransactionType.expense) {
+          await _updateCategorySpentAmount(oldTransaction.category);
+        }
+        if (transaction.type == TransactionType.expense) {
+          await _updateCategorySpentAmount(transaction.category);
+        }
+      } else {
+        // Same category, just update if it's an expense
+        if (transaction.type == TransactionType.expense) {
+          await _updateCategorySpentAmount(transaction.category);
+        }
+      }
+      
+      // Update budget spent amounts
+      await _updateBudgetSpentAmounts();
+    }
+    
+    return result;
   }
 
   Future<int> deleteTransaction(int id) async {
@@ -227,8 +295,11 @@ class DatabaseHelper {
     );
     
     if (transaction != null && result > 0) {
-      await _updateCategorySpentAmount(transaction.category);
-      await _updateBudgetSpentAmounts();
+      // Only update category spent amount for expense transactions
+      if (transaction.type == TransactionType.expense) {
+        await _updateCategorySpentAmount(transaction.category);
+        await _updateBudgetSpentAmounts();
+      }
     }
     
     return result;
@@ -275,6 +346,11 @@ class DatabaseHelper {
   // ==================== BUDGET OPERATIONS ====================
   
   Future<int> insertBudget(Budget budget) async {
+    // Validate budget data
+    if (!_validateBudget(budget)) {
+      throw ArgumentError('Invalid budget data');
+    }
+    
     final db = await database;
     return await db.insert(
       'budgets',
@@ -304,10 +380,13 @@ class DatabaseHelper {
       return Budget.fromMap(maps[i]);
     });
     
-    // Calculate actual spent amounts for each budget
+    // Calculate actual spent amounts for each budget in parallel for better performance
+    final List<Future<double>> spentAmountFutures = budgets.map((budget) => 
+        _calculateBudgetSpentAmount(budget)).toList();
+    final List<double> spentAmounts = await Future.wait(spentAmountFutures);
+    
     for (int i = 0; i < budgets.length; i++) {
-      double spentAmount = await _calculateBudgetSpentAmount(budgets[i]);
-      budgets[i] = budgets[i].copyWith(spentAmount: spentAmount);
+      budgets[i] = budgets[i].copyWith(spentAmount: spentAmounts[i]);
     }
     
     return budgets;
@@ -344,10 +423,13 @@ class DatabaseHelper {
       return Budget.fromMap(maps[i]);
     });
     
-    // Calculate actual spent amounts
+    // Calculate actual spent amounts in parallel
+    final List<Future<double>> spentAmountFutures = budgets.map((budget) => 
+        _calculateBudgetSpentAmount(budget)).toList();
+    final List<double> spentAmounts = await Future.wait(spentAmountFutures);
+    
     for (int i = 0; i < budgets.length; i++) {
-      double spentAmount = await _calculateBudgetSpentAmount(budgets[i]);
-      budgets[i] = budgets[i].copyWith(spentAmount: spentAmount);
+      budgets[i] = budgets[i].copyWith(spentAmount: spentAmounts[i]);
     }
     
     return budgets;
@@ -391,22 +473,35 @@ class DatabaseHelper {
     }
     
     List<Map<String, dynamic>> result = await db.rawQuery('''
-      SELECT SUM(amount) as total 
+      SELECT COALESCE(SUM(amount), 0.0) as total 
       FROM transactions 
       $whereClause
     ''', whereArgs);
     
-    return result.first['total'] ?? 0.0;
+    double total = (result.first['total'] as num?)?.toDouble() ?? 0.0;
+    return total;
   }
 
   Future<void> _updateBudgetSpentAmounts() async {
-    final budgets = await getBudgets(isActive: true);
-    
-    for (Budget budget in budgets) {
-      if (budget.id != null) {
-        double spentAmount = await _calculateBudgetSpentAmount(budget);
-        await updateBudget(budget.copyWith(spentAmount: spentAmount));
+    try {
+      final db = await database;
+      final budgets = await getBudgets(isActive: true);
+      
+      for (Budget budget in budgets) {
+        if (budget.id != null) {
+          double spentAmount = await _calculateBudgetSpentAmount(budget);
+          
+          // Direct database update to avoid recursive calls
+          await db.update(
+            'budgets',
+            {'spent_amount': spentAmount},
+            where: 'id = ?',
+            whereArgs: [budget.id],
+          );
+        }
       }
+    } catch (e) {
+      print('Error updating budget spent amounts: $e');
     }
   }
 
@@ -442,10 +537,13 @@ class DatabaseHelper {
       return Category.fromMap(maps[i]);
     });
     
-    // Calculate actual spent amounts for each category
+    // Calculate actual spent amounts for each category in parallel
+    final List<Future<double>> spentAmountFutures = categories.map((category) => 
+        _calculateCategorySpentAmount(category.name)).toList();
+    final List<double> spentAmounts = await Future.wait(spentAmountFutures);
+    
     for (int i = 0; i < categories.length; i++) {
-      double spentAmount = await _calculateCategorySpentAmount(categories[i].name);
-      categories[i] = categories[i].copyWith(spentAmount: spentAmount);
+      categories[i] = categories[i].copyWith(spentAmount: spentAmounts[i]);
     }
     
     return categories;
@@ -493,28 +591,178 @@ class DatabaseHelper {
     final db = await database;
     
     List<Map<String, dynamic>> result = await db.rawQuery('''
-      SELECT SUM(amount) as total 
+      SELECT COALESCE(SUM(amount), 0.0) as total 
       FROM transactions 
       WHERE type = ? AND category = ?
     ''', ['expense', categoryName]);
     
-    return result.first['total'] ?? 0.0;
+    double total = (result.first['total'] as num?)?.toDouble() ?? 0.0;
+    return total;
   }
 
   Future<void> _updateCategorySpentAmount(String categoryName) async {
-    double spentAmount = await _calculateCategorySpentAmount(categoryName);
-    
-    await database.then((db) async {
+    try {
+      double spentAmount = await _calculateCategorySpentAmount(categoryName);
+      final db = await database;
+      
       await db.update(
         'categories',
         {'spent_amount': spentAmount},
         where: 'name = ?',
         whereArgs: [categoryName],
       );
-    });
+    } catch (e) {
+      print('Error updating category spent amount for $categoryName: $e');
+    }
   }
 
   // ==================== UTILITY METHODS ====================
+  
+  /// Validate transaction data before insertion
+  bool _validateTransaction(MpesaTransaction transaction) {
+    // Check for required fields
+    if (transaction.amount <= 0) {
+      print('Invalid transaction amount: ${transaction.amount}');
+      return false;
+    }
+    
+    if (transaction.description.trim().isEmpty) {
+      print('Invalid transaction description: empty');
+      return false;
+    }
+    
+    if (transaction.category.trim().isEmpty) {
+      print('Invalid transaction category: empty');
+      return false;
+    }
+    
+    // Validate date is not too far in the future
+    final now = DateTime.now();
+    final maxFutureDate = now.add(Duration(days: 1));
+    if (transaction.date.isAfter(maxFutureDate)) {
+      print('Invalid transaction date: too far in future ${transaction.date}');
+      return false;
+    }
+    
+    // Validate balance is non-negative when provided
+    if (transaction.balance < 0) {
+      print('Invalid transaction balance: ${transaction.balance}');
+      return false;
+    }
+    
+    return true;
+  }
+  
+  /// Validate budget data before insertion
+  bool _validateBudget(Budget budget) {
+    // Check for required fields
+    if (budget.amount <= 0) {
+      print('Invalid budget amount: ${budget.amount}');
+      return false;
+    }
+    
+    if (budget.name.trim().isEmpty) {
+      print('Invalid budget name: empty');
+      return false;
+    }
+    
+    // Validate date range
+    if (budget.endDate.isBefore(budget.startDate)) {
+      print('Invalid budget date range: end before start');
+      return false;
+    }
+    
+    // Validate spent amount is non-negative
+    if (budget.spentAmount < 0) {
+      print('Invalid budget spent amount: ${budget.spentAmount}');
+      return false;
+    }
+    
+    return true;
+  }
+
+  /// Recalculate all spent amounts for budgets and categories to ensure consistency
+  Future<void> recalculateAllSpentAmounts() async {
+    try {
+      print('Recalculating all spent amounts...');
+      
+      // Update all category spent amounts
+      final categories = await getCategories();
+      for (Category category in categories) {
+        await _updateCategorySpentAmount(category.name);
+      }
+      
+      // Update all budget spent amounts
+      await _updateBudgetSpentAmounts();
+      
+      print('Spent amounts recalculated successfully');
+    } catch (e) {
+      print('Error recalculating spent amounts: $e');
+    }
+  }
+  
+  /// Validate data integrity
+  Future<Map<String, dynamic>> validateDataIntegrity() async {
+    try {
+      final issues = <String>[];
+      final warnings = <String>[];
+      
+      // Check for negative amounts
+      final db = await database;
+      final negativeAmounts = await db.rawQuery('''
+        SELECT COUNT(*) as count FROM transactions WHERE amount < 0
+      ''');
+      
+      if ((negativeAmounts.first['count'] as int) > 0) {
+        issues.add('Found transactions with negative amounts');
+      }
+      
+      // Check for missing categories
+      final missingCategories = await db.rawQuery('''
+        SELECT DISTINCT category FROM transactions 
+        WHERE category NOT IN (SELECT name FROM categories)
+      ''');
+      
+      if (missingCategories.isNotEmpty) {
+        warnings.add('Found transactions with undefined categories: ${missingCategories.map((e) => e['category']).join(', ')}');
+      }
+      
+      // Check for future transactions (more than 1 day ahead)
+      final now = DateTime.now();
+      final maxFutureDate = now.add(Duration(days: 1));
+      final futureTransactions = await db.rawQuery('''
+        SELECT COUNT(*) as count FROM transactions WHERE date > ?
+      ''', [maxFutureDate.millisecondsSinceEpoch]);
+      
+      if ((futureTransactions.first['count'] as int) > 0) {
+        warnings.add('Found transactions dated too far in the future');
+      }
+      
+      // Check for invalid budget date ranges
+      final invalidBudgets = await db.rawQuery('''
+        SELECT COUNT(*) as count FROM budgets WHERE end_date < start_date
+      ''');
+      
+      if ((invalidBudgets.first['count'] as int) > 0) {
+        issues.add('Found budgets with invalid date ranges');
+      }
+      
+      return {
+        'issues': issues,
+        'warnings': warnings,
+        'isValid': issues.isEmpty,
+        'hasWarnings': warnings.isNotEmpty,
+      };
+    } catch (e) {
+      print('Error validating data integrity: $e');
+      return {
+        'issues': ['Error during validation: $e'],
+        'warnings': <String>[],
+        'isValid': false,
+        'hasWarnings': false,
+      };
+    }
+  }
   
   Future<void> clearAllData() async {
     final db = await database;

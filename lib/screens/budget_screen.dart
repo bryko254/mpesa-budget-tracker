@@ -1,55 +1,125 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
+import 'package:animations/animations.dart';
 import '../providers/app_provider.dart';
 import '../models/budget.dart';
+import '../theme/app_theme.dart';
+import '../widgets/animated_card.dart';
+import '../widgets/gradient_card.dart';
+import '../widgets/animated_progress_indicator.dart';
+import '../widgets/empty_state.dart';
+import '../widgets/animated_counter.dart';
 
 class BudgetScreen extends StatefulWidget {
   @override
   _BudgetScreenState createState() => _BudgetScreenState();
 }
 
-class _BudgetScreenState extends State<BudgetScreen> with SingleTickerProviderStateMixin {
+class _BudgetScreenState extends State<BudgetScreen> with TickerProviderStateMixin {
   late TabController _tabController;
+  late AnimationController _fabAnimationController;
+  late Animation<double> _fabAnimation;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    _fabAnimationController = AnimationController(
+      duration: AppAnimations.medium,
+      vsync: this,
+    );
+    _fabAnimation = CurvedAnimation(
+      parent: _fabAnimationController,
+      curve: Curves.easeInOut,
+    );
+    _fabAnimationController.forward();
   }
 
   @override
   void dispose() {
     _tabController.dispose();
+    _fabAnimationController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text('Budgets'),
-        backgroundColor: Colors.blue[600],
-        bottom: TabBar(
+      backgroundColor: Theme.of(context).colorScheme.background,
+      body: NestedScrollView(
+        headerSliverBuilder: (context, innerBoxIsScrolled) {
+          return [
+            SliverAppBar(
+              expandedHeight: 120,
+              floating: false,
+              pinned: true,
+              backgroundColor: AppTheme.mpesaGreen,
+              flexibleSpace: FlexibleSpaceBar(
+                title: Text(
+                  'Budgets',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
+                ),
+                background: Container(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [AppTheme.mpesaGreen, AppTheme.mpesaDarkGreen],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            SliverPersistentHeader(
+              pinned: true,
+              delegate: _StickyTabBarDelegate(
+                TabBar(
+                  controller: _tabController,
+                  labelColor: AppTheme.mpesaGreen,
+                  unselectedLabelColor: Theme.of(context).colorScheme.onSurface.withOpacity(0.6),
+                  indicatorColor: AppTheme.mpesaGreen,
+                  indicatorWeight: 3,
+                  labelStyle: TextStyle(fontWeight: FontWeight.w600),
+                  tabs: [
+                    Tab(
+                      icon: Icon(Icons.account_balance_wallet_rounded),
+                      text: 'Active',
+                    ),
+                    Tab(
+                      icon: Icon(Icons.list_alt_rounded),
+                      text: 'All Budgets',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ];
+        },
+        body: TabBarView(
           controller: _tabController,
-          tabs: [
-            Tab(text: 'Active Budgets'),
-            Tab(text: 'All Budgets'),
+          children: [
+            _buildActiveBudgetsTab(),
+            _buildAllBudgetsTab(),
           ],
         ),
-        actions: [
-          IconButton(
-            icon: Icon(Icons.add),
-            onPressed: _showCreateBudgetDialog,
-          ),
-        ],
       ),
-      body: TabBarView(
-        controller: _tabController,
-        children: [
-          _buildActiveBudgetsTab(),
-          _buildAllBudgetsTab(),
-        ],
+      floatingActionButton: ScaleTransition(
+        scale: _fabAnimation,
+        child: FloatingActionButton.extended(
+          onPressed: () {
+            HapticFeedback.lightImpact();
+            _showCreateBudgetDialog();
+          },
+          icon: Icon(Icons.add_rounded),
+          label: Text('Create Budget'),
+          backgroundColor: AppTheme.mpesaGreen,
+          foregroundColor: Colors.white,
+        ),
       ),
     );
   }
@@ -60,14 +130,31 @@ class _BudgetScreenState extends State<BudgetScreen> with SingleTickerProviderSt
         final activeBudgets = provider.activeBudgets;
         
         if (activeBudgets.isEmpty) {
-          return _buildEmptyState();
+          return NoBudgetsEmptyState(
+            onCreateBudget: () {
+              HapticFeedback.lightImpact();
+              _showCreateBudgetDialog();
+            },
+          );
         }
 
         return ListView.builder(
-          padding: EdgeInsets.all(16),
+          padding: EdgeInsets.all(AppSpacing.md),
           itemCount: activeBudgets.length,
           itemBuilder: (context, index) {
-            return _buildBudgetCard(activeBudgets[index]);
+            return TweenAnimationBuilder<double>(
+              duration: Duration(milliseconds: 300 + (index * 100)),
+              tween: Tween(begin: 0.0, end: 1.0),
+              builder: (context, value, child) {
+                return Transform.translate(
+                  offset: Offset(0, 30 * (1 - value)),
+                  child: Opacity(
+                    opacity: value,
+                    child: _buildBudgetCard(activeBudgets[index]),
+                  ),
+                );
+              },
+            );
           },
         );
       },
@@ -80,14 +167,31 @@ class _BudgetScreenState extends State<BudgetScreen> with SingleTickerProviderSt
         final budgets = provider.budgets;
         
         if (budgets.isEmpty) {
-          return _buildEmptyState();
+          return NoBudgetsEmptyState(
+            onCreateBudget: () {
+              HapticFeedback.lightImpact();
+              _showCreateBudgetDialog();
+            },
+          );
         }
 
         return ListView.builder(
-          padding: EdgeInsets.all(16),
+          padding: EdgeInsets.all(AppSpacing.md),
           itemCount: budgets.length,
           itemBuilder: (context, index) {
-            return _buildBudgetCard(budgets[index]);
+            return TweenAnimationBuilder<double>(
+              duration: Duration(milliseconds: 200 + (index * 50)),
+              tween: Tween(begin: 0.0, end: 1.0),
+              builder: (context, value, child) {
+                return Transform.translate(
+                  offset: Offset(20 * (1 - value), 0),
+                  child: Opacity(
+                    opacity: value,
+                    child: _buildBudgetCard(budgets[index]),
+                  ),
+                );
+              },
+            );
           },
         );
       },
@@ -585,5 +689,354 @@ class _BudgetFormDialogState extends State<BudgetFormDialog> {
         _isLoading = false;
       });
     }
+  }
+
+  Widget _buildEnhancedBudgetCard(Budget budget, int index) {
+    final spentPercentage = budget.spentPercentage;
+    final remainingAmount = budget.remainingAmount;
+    
+    Color statusColor;
+    switch (budget.status) {
+      case BudgetStatus.onTrack:
+        statusColor = AppTheme.successColor;
+        break;
+      case BudgetStatus.nearLimit:
+        statusColor = AppTheme.warningColor;
+        break;
+      case BudgetStatus.overBudget:
+        statusColor = AppTheme.errorColor;
+        break;
+      case BudgetStatus.upcoming:
+        statusColor = AppTheme.infoColor;
+        break;
+      case BudgetStatus.expired:
+        statusColor = AppTheme.secondaryText;
+        break;
+    }
+
+    return AnimatedCard(
+      margin: EdgeInsets.only(bottom: AppSpacing.md),
+      onTap: () {
+        HapticFeedback.selectionClick();
+        _showBudgetDetailsDialog(budget);
+      },
+      enableScaleAnimation: true,
+      enableGlow: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header with title and status
+          Row(
+            children: [
+              Container(
+                padding: EdgeInsets.all(AppSpacing.sm),
+                decoration: BoxDecoration(
+                  color: statusColor.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  _getBudgetIcon(budget.status),
+                  color: statusColor,
+                  size: 24,
+                ),
+              ),
+              SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      budget.name,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(
+                      '${budget.periodText} • ${budget.formattedDateRange}',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurface.withOpacity(0.6),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: EdgeInsets.symmetric(
+                  horizontal: AppSpacing.sm,
+                  vertical: AppSpacing.xs,
+                ),
+                decoration: BoxDecoration(
+                  color: statusColor.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  budget.statusText,
+                  style: TextStyle(
+                    color: statusColor,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          SizedBox(height: AppSpacing.lg),
+          
+          // Progress indicator with enhanced animation
+          AnimatedLinearProgressIndicator(
+            value: spentPercentage.clamp(0.0, 1.0),
+            progressColor: statusColor,
+            backgroundColor: Theme.of(context).colorScheme.surface,
+            height: 8,
+            showPercentage: false,
+            animationDuration: Duration(milliseconds: 1000 + (index * 200)),
+          ),
+          SizedBox(height: AppSpacing.md),
+          
+          // Amount details with animated counters
+          Row(
+            children: [
+              Expanded(
+                child: _buildStatColumn(
+                  'Spent',
+                  budget.spentAmount,
+                  statusColor,
+                ),
+              ),
+              Container(
+                width: 1,
+                height: 40,
+                color: Theme.of(context).colorScheme.onSurface.withOpacity(0.1),
+              ),
+              Expanded(
+                child: _buildStatColumn(
+                  'Budget',
+                  budget.amount,
+                  Theme.of(context).colorScheme.primary,
+                ),
+              ),
+              Container(
+                width: 1,
+                height: 40,
+                color: Theme.of(context).colorScheme.onSurface.withOpacity(0.1),
+              ),
+              Expanded(
+                child: _buildStatColumn(
+                  'Remaining',
+                  remainingAmount,
+                  remainingAmount >= 0 ? AppTheme.successColor : AppTheme.errorColor,
+                ),
+              ),
+            ],
+          ),
+          
+          // Additional info
+          if (budget.categories.isNotEmpty) ...[
+            SizedBox(height: AppSpacing.md),
+            Container(
+              padding: EdgeInsets.all(AppSpacing.sm),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surface,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.category_rounded,
+                    size: 16,
+                    color: Theme.of(context).colorScheme.onSurface.withOpacity(0.6),
+                  ),
+                  SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: Text(
+                      'Categories: ${budget.categories.join(', ')}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          
+          if (budget.daysRemaining > 0) ...[
+            SizedBox(height: AppSpacing.sm),
+            Row(
+              children: [
+                Icon(
+                  Icons.schedule_rounded,
+                  size: 16,
+                  color: Theme.of(context).colorScheme.onSurface.withOpacity(0.6),
+                ),
+                SizedBox(width: AppSpacing.sm),
+                Text(
+                  '${budget.daysRemaining} days remaining',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurface.withOpacity(0.6),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatColumn(String label, double amount, Color color) {
+    return Column(
+      children: [
+        Text(
+          label,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+            color: Theme.of(context).colorScheme.onSurface.withOpacity(0.6),
+          ),
+        ),
+        SizedBox(height: AppSpacing.xs),
+        AnimatedMoneyCounter(
+          amount: amount,
+          showCurrency: false,
+          style: Theme.of(context).textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.bold,
+            color: color,
+          ),
+        ),
+      ],
+    );
+  }
+
+  IconData _getBudgetIcon(BudgetStatus status) {
+    switch (status) {
+      case BudgetStatus.onTrack:
+        return Icons.check_circle_rounded;
+      case BudgetStatus.nearLimit:
+        return Icons.warning_rounded;
+      case BudgetStatus.overBudget:
+        return Icons.error_rounded;
+      case BudgetStatus.upcoming:
+        return Icons.schedule_rounded;
+      case BudgetStatus.expired:
+        return Icons.history_rounded;
+    }
+  }
+
+  void _showBudgetDetailsDialog(Budget budget) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppTheme.borderRadius),
+        ),
+        title: Row(
+          children: [
+            Icon(
+              _getBudgetIcon(budget.status),
+              color: _getStatusColor(budget.status),
+            ),
+            SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: Text(
+                budget.name,
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildDetailRow('Period', budget.periodText),
+            _buildDetailRow('Date Range', budget.formattedDateRange),
+            _buildDetailRow('Budget Amount', budget.formattedAmount),
+            _buildDetailRow('Spent Amount', budget.formattedSpentAmount),
+            _buildDetailRow('Remaining', budget.formattedRemainingAmount),
+            _buildDetailRow('Status', budget.statusText),
+            if (budget.categories.isNotEmpty)
+              _buildDetailRow('Categories', budget.categories.join(', ')),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text('Close'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(context);
+              // TODO: Implement edit budget dialog
+            },
+            child: Text('Edit'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDetailRow(String label, String value) {
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: AppSpacing.xs),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 100,
+            child: Text(
+              '$label:',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Color _getStatusColor(BudgetStatus status) {
+    switch (status) {
+      case BudgetStatus.onTrack:
+        return AppTheme.successColor;
+      case BudgetStatus.nearLimit:
+        return AppTheme.warningColor;
+      case BudgetStatus.overBudget:
+        return AppTheme.errorColor;
+      case BudgetStatus.upcoming:
+        return AppTheme.infoColor;
+      case BudgetStatus.expired:
+        return AppTheme.secondaryText;
+    }
+  }
+}
+
+class _StickyTabBarDelegate extends SliverPersistentHeaderDelegate {
+  const _StickyTabBarDelegate(this.tabBar);
+
+  final TabBar tabBar;
+
+  @override
+  double get minExtent => tabBar.preferredSize.height;
+
+  @override
+  double get maxExtent => tabBar.preferredSize.height;
+
+  @override
+  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
+    return Container(
+      color: Theme.of(context).colorScheme.background,
+      child: tabBar,
+    );
+  }
+
+  @override
+  bool shouldRebuild(_StickyTabBarDelegate oldDelegate) {
+    return tabBar != oldDelegate.tabBar;
   }
 }

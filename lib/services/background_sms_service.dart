@@ -1,4 +1,6 @@
 import 'package:another_telephony/telephony.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'dart:async';
 import 'package:intl/intl.dart';
 import '../database/database_helper.dart';
 import '../services/mpesa_parser.dart';
@@ -13,6 +15,8 @@ class BackgroundSmsService {
   final Telephony _telephony = Telephony.instance;
   final DatabaseHelper _db = DatabaseHelper();
   bool _isListening = false;
+  Timer? _periodicTimer;
+  DateTime? _lastSyncAt;
 
   /// Start listening for incoming SMS messages in the background
   Future<void> startListening() async {
@@ -20,8 +24,9 @@ class BackgroundSmsService {
 
     try {
       // Check if we have SMS permissions
-      bool? hasPermissions = await _telephony.requestSmsPermissions;
-      if (hasPermissions != true) {
+      final smsGranted = await Permission.sms.isGranted;
+      final phoneGranted = await Permission.phone.isGranted;
+      if (!(smsGranted && phoneGranted)) {
         print('SMS permissions not granted');
         return;
       }
@@ -35,6 +40,13 @@ class BackgroundSmsService {
 
       _isListening = true;
       print('Background SMS service started');
+
+      // Kick off an immediate sync and then every minute
+      await _syncRecentMessages();
+      _periodicTimer?.cancel();
+      _periodicTimer = Timer.periodic(Duration(minutes: 1), (_) async {
+        await _syncRecentMessages();
+      });
     } catch (e) {
       print('Error starting background SMS service: $e');
     }
@@ -43,6 +55,8 @@ class BackgroundSmsService {
   /// Stop listening for SMS messages
   void stopListening() {
     _isListening = false;
+    _periodicTimer?.cancel();
+    _periodicTimer = null;
     print('Background SMS service stopped');
   }
 
@@ -64,44 +78,38 @@ class BackgroundSmsService {
   /// Process M-Pesa SMS message
   Future<void> _processMpesaMessage(SmsMessage message) async {
     try {
-      // Only process M-Pesa messages
-      if (message.address != 'MPESA' && message.address != 'M-PESA') {
-        return;
-      }
-
       print('Processing M-Pesa message: ${message.body}');
 
       // Parse the M-Pesa message
-      final mpesaTransaction = MpesaParser.parseMessage(message);
-      if (mpesaTransaction == null) {
+      final mpesaTransactions = MpesaParser.parseMessage(message);
+      if (mpesaTransactions.isEmpty) {
         print('Failed to parse M-Pesa message');
         return;
       }
 
-      // Check if transaction already exists
-      final existingTransactions = await _db.getTransactions(limit: 100);
-      
-      // Look for duplicate by reference or date+amount
-      final isDuplicate = existingTransactions.any((existing) =>
-          (existing.reference.isNotEmpty && 
-           existing.reference == mpesaTransaction.reference) ||
-          (existing.date.isAtSameMomentAs(mpesaTransaction.date) && 
-           existing.amount == mpesaTransaction.amount));
+      for (var mpesaTransaction in mpesaTransactions) {
+        // Check if transaction already exists (DB-level)
+        final isDuplicate = await _db.transactionExists(
+          reference: mpesaTransaction.reference,
+          date: mpesaTransaction.date,
+          amount: mpesaTransaction.amount,
+        );
 
-      if (isDuplicate) {
-        print('Duplicate M-Pesa transaction ignored');
-        return;
+        if (isDuplicate) {
+          print('Duplicate M-Pesa transaction ignored: ${mpesaTransaction.description}');
+          continue;
+        }
+
+        // Save the new transaction
+        await _db.insertTransaction(mpesaTransaction);
+        print('New M-Pesa transaction saved: ${mpesaTransaction.description}');
+
+        // Send notification about new transaction
+        await _sendTransactionNotification(mpesaTransaction);
+
+        // Check for budget alerts
+        await _checkAndSendBudgetAlerts(mpesaTransaction);
       }
-
-      // Save the new transaction
-      await _db.insertTransaction(mpesaTransaction);
-      print('New M-Pesa transaction saved: ${mpesaTransaction.description}');
-
-      // Send notification about new transaction
-      await _sendTransactionNotification(mpesaTransaction);
-
-      // Check for budget alerts
-      await _checkAndSendBudgetAlerts(mpesaTransaction);
 
     } catch (e) {
       print('Error processing M-Pesa message: $e');
@@ -167,6 +175,31 @@ class BackgroundSmsService {
       }
     } catch (e) {
       print('Error checking budget alerts: $e');
+    }
+  }
+
+  /// Periodically sync recent MPESA messages to ensure we're up to date
+  Future<void> _syncRecentMessages() async {
+    try {
+      // Default to last 2 hours if we don't have a previous sync time
+      final DateTime since = (_lastSyncAt ?? DateTime.now().subtract(Duration(hours: 2)));
+      final int timestamp = since.millisecondsSinceEpoch;
+
+      List<SmsMessage> messages = await _telephony.getInboxSms(
+        columns: [SmsColumn.BODY, SmsColumn.DATE, SmsColumn.ADDRESS],
+        filter: SmsFilter.where(SmsColumn.DATE)
+            .greaterThan(timestamp.toString()),
+        sortOrder: [OrderBy(SmsColumn.DATE, sort: Sort.DESC)],
+      );
+
+      for (final message in messages) {
+        await _processMpesaMessage(message);
+      }
+
+      _lastSyncAt = DateTime.now();
+      print('Background periodic SMS sync complete. Messages checked: ${messages.length}');
+    } catch (e) {
+      print('Error during background SMS sync: $e');
     }
   }
 

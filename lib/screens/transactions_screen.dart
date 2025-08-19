@@ -1,96 +1,161 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
+import 'package:animations/animations.dart';
 import '../providers/app_provider.dart';
 import '../models/transaction.dart';
+import '../theme/app_theme.dart';
+import '../widgets/animated_card.dart';
+import '../widgets/empty_state.dart';
+import '../widgets/animated_counter.dart';
 
 class TransactionsScreen extends StatefulWidget {
   @override
   _TransactionsScreenState createState() => _TransactionsScreenState();
 }
 
-class _TransactionsScreenState extends State<TransactionsScreen> {
+class _TransactionsScreenState extends State<TransactionsScreen> with TickerProviderStateMixin {
   final TextEditingController _searchController = TextEditingController();
+  late AnimationController _searchAnimationController;
+  late AnimationController _filterAnimationController;
+  late Animation<double> _searchAnimation;
+  late Animation<double> _filterAnimation;
+  
   String _searchQuery = '';
   String? _selectedCategory;
   TransactionType? _selectedType;
   DateTimeRange? _selectedDateRange;
+  bool _isSearching = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _searchAnimationController = AnimationController(
+      duration: AppAnimations.medium,
+      vsync: this,
+    );
+    _filterAnimationController = AnimationController(
+      duration: AppAnimations.medium,
+      vsync: this,
+    );
+    
+    _searchAnimation = CurvedAnimation(
+      parent: _searchAnimationController,
+      curve: Curves.easeInOut,
+    );
+    _filterAnimation = CurvedAnimation(
+      parent: _filterAnimationController,
+      curve: Curves.easeInOut,
+    );
+  }
+
+  @override
+  void dispose() {
+    _searchAnimationController.dispose();
+    _filterAnimationController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text('Transactions'),
-        backgroundColor: Colors.blue[600],
-        actions: [
-          IconButton(
-            icon: Icon(Icons.filter_list),
-            onPressed: _showFilterDialog,
-          ),
-        ],
-      ),
+      backgroundColor: Theme.of(context).colorScheme.background,
       body: Consumer<AppProvider>(
         builder: (context, provider, child) {
           final filteredTransactions = _getFilteredTransactions(provider.transactions);
           
-          return Column(
-            children: [
-              // Search bar
-              Container(
-                padding: EdgeInsets.all(16),
-                color: Colors.white,
-                child: TextField(
-                  controller: _searchController,
-                  decoration: InputDecoration(
-                    hintText: 'Search transactions...',
-                    prefixIcon: Icon(Icons.search),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    suffixIcon: _searchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: Icon(Icons.clear),
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() {
-                                _searchQuery = '';
-                              });
-                            },
-                          )
-                        : null,
-                  ),
-                  onChanged: (value) {
-                    setState(() {
-                      _searchQuery = value;
-                    });
-                  },
-                ),
-              ),
-              
-              // Filter chips
-              if (_hasActiveFilters())
-                Container(
-                  height: 50,
-                  padding: EdgeInsets.symmetric(horizontal: 16),
-                  child: ListView(
-                    scrollDirection: Axis.horizontal,
-                    children: _buildFilterChips(),
-                  ),
-                ),
-              
-              // Transactions list
-              Expanded(
-                child: filteredTransactions.isEmpty
-                    ? _buildEmptyState()
-                    : ListView.builder(
-                        itemCount: filteredTransactions.length,
-                        itemBuilder: (context, index) {
-                          final transaction = filteredTransactions[index];
-                          return _buildTransactionCard(transaction);
-                        },
+          return NestedScrollView(
+            headerSliverBuilder: (context, innerBoxIsScrolled) {
+              return [
+                SliverAppBar(
+                  expandedHeight: 120,
+                  floating: false,
+                  pinned: true,
+                  backgroundColor: AppTheme.mpesaGreen,
+                  flexibleSpace: FlexibleSpaceBar(
+                    title: Text(
+                      'Transactions',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
                       ),
-              ),
-            ],
+                    ),
+                    background: Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [AppTheme.mpesaGreen, AppTheme.mpesaDarkGreen],
+                        ),
+                      ),
+                    ),
+                  ),
+                  actions: [
+                    AnimatedBuilder(
+                      animation: _filterAnimation,
+                      child: IconButton(
+                        icon: Icon(Icons.filter_list_rounded),
+                        onPressed: () {
+                          HapticFeedback.lightImpact();
+                          _showFilterDialog();
+                        },
+                        tooltip: 'Filter',
+                      ),
+                      builder: (context, child) {
+                        return Transform.rotate(
+                          angle: _filterAnimation.value * 0.5,
+                          child: child,
+                        );
+                      },
+                    ),
+                    IconButton(
+                      icon: Icon(Icons.search_rounded),
+                      onPressed: () {
+                        HapticFeedback.lightImpact();
+                        _toggleSearch();
+                      },
+                      tooltip: 'Search',
+                    ),
+                  ],
+                ),
+                if (_isSearching)
+                  SliverToBoxAdapter(
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: Offset(0, -1),
+                        end: Offset.zero,
+                      ).animate(_searchAnimation),
+                      child: _buildSearchBar(),
+                    ),
+                  ),
+                if (_hasActiveFilters())
+                  SliverToBoxAdapter(
+                    child: _buildFilterChipsRow(),
+                  ),
+              ];
+            },
+            body: filteredTransactions.isEmpty
+                ? _buildEmptyState()
+                : ListView.builder(
+                    padding: EdgeInsets.all(AppSpacing.md),
+                    itemCount: filteredTransactions.length,
+                    itemBuilder: (context, index) {
+                      return TweenAnimationBuilder<double>(
+                        duration: Duration(milliseconds: 200 + (index * 50)),
+                        tween: Tween(begin: 0.0, end: 1.0),
+                        builder: (context, value, child) {
+                          return Transform.translate(
+                            offset: Offset(30 * (1 - value), 0),
+                            child: Opacity(
+                              opacity: value,
+                              child: _buildTransactionCard(filteredTransactions[index]),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
           );
         },
       ),
@@ -192,27 +257,6 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     return chips;
   }
 
-  Widget _buildEmptyState() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.receipt_long, size: 64, color: Colors.grey),
-          SizedBox(height: 16),
-          Text(
-            'No transactions found',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-          ),
-          SizedBox(height: 8),
-          Text(
-            'Try adjusting your filters or sync SMS messages',
-            style: TextStyle(color: Colors.grey[600]),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
-    );
-  }
 
   Widget _buildTransactionCard(MpesaTransaction transaction) {
     return Card(
@@ -270,93 +314,6 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     );
   }
 
-  void _showFilterDialog() {
-    showDialog(
-      context: context,
-      builder: (BuildContext context) {
-        return AlertDialog(
-          title: Text('Filter Transactions'),
-          content: StatefulBuilder(
-            builder: (context, setDialogState) {
-              return SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // Category filter
-                    DropdownButtonFormField<String>(
-                      value: _selectedCategory,
-                      decoration: InputDecoration(
-                        labelText: 'Category',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: [
-                        DropdownMenuItem(value: null, child: Text('All Categories')),
-                        ...Provider.of<AppProvider>(context, listen: false)
-                            .categories
-                            .map((category) => DropdownMenuItem(
-                                  value: category.name,
-                                  child: Text(category.name),
-                                )),
-                      ],
-                      onChanged: (value) {
-                        setDialogState(() {
-                          _selectedCategory = value;
-                        });
-                      },
-                    ),
-                    SizedBox(height: 16),
-                    
-                    // Type filter
-                    DropdownButtonFormField<TransactionType>(
-                      value: _selectedType,
-                      decoration: InputDecoration(
-                        labelText: 'Type',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: [
-                        DropdownMenuItem(value: null, child: Text('All Types')),
-                        DropdownMenuItem(value: TransactionType.income, child: Text('Income')),
-                        DropdownMenuItem(value: TransactionType.expense, child: Text('Expense')),
-                      ],
-                      onChanged: (value) {
-                        setDialogState(() {
-                          _selectedType = value;
-                        });
-                      },
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                setState(() {
-                  _selectedCategory = null;
-                  _selectedType = null;
-                  _selectedDateRange = null;
-                });
-                Navigator.pop(context);
-              },
-              child: Text('Clear All'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () {
-                setState(() {});
-                Navigator.pop(context);
-              },
-              child: Text('Apply'),
-            ),
-          ],
-        );
-      },
-    );
-  }
 
   void _showTransactionDetails(MpesaTransaction transaction) {
     showDialog(
@@ -405,6 +362,449 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
           ),
           Expanded(
             child: Text(value),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _toggleSearch() {
+    setState(() {
+      _isSearching = !_isSearching;
+    });
+    
+    if (_isSearching) {
+      _searchAnimationController.forward();
+    } else {
+      _searchAnimationController.reverse();
+      _searchController.clear();
+      _searchQuery = '';
+    }
+  }
+
+  Widget _buildSearchBar() {
+    return Container(
+      padding: EdgeInsets.all(AppSpacing.md),
+      color: Theme.of(context).colorScheme.background,
+      child: TextField(
+        controller: _searchController,
+        autofocus: true,
+        decoration: InputDecoration(
+          hintText: 'Search transactions...',
+          prefixIcon: Icon(Icons.search_rounded),
+          suffixIcon: _searchQuery.isNotEmpty
+              ? IconButton(
+                  icon: Icon(Icons.clear_rounded),
+                  onPressed: () {
+                    HapticFeedback.lightImpact();
+                    _searchController.clear();
+                    setState(() {
+                      _searchQuery = '';
+                    });
+                  },
+                )
+              : null,
+        ),
+        onChanged: (value) {
+          setState(() {
+            _searchQuery = value;
+          });
+        },
+      ),
+    );
+  }
+
+  Widget _buildFilterChipsRow() {
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+      color: Theme.of(context).colorScheme.background,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: _buildFilterChips(),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmptyState() {
+    if (_searchQuery.isNotEmpty) {
+      return SearchEmptyState(
+        searchQuery: _searchQuery,
+        onClearSearch: () {
+          _searchController.clear();
+          setState(() {
+            _searchQuery = '';
+          });
+        },
+      );
+    }
+    
+    return NoTransactionsEmptyState(
+      onSyncSms: () {
+        HapticFeedback.lightImpact();
+        // Trigger SMS sync from provider
+        Provider.of<AppProvider>(context, listen: false).refresh();
+      },
+    );
+  }
+
+  Widget _buildEnhancedTransactionCard(MpesaTransaction transaction, int index) {
+    final isIncome = transaction.type == TransactionType.income;
+    final amountColor = isIncome ? AppTheme.successColor : AppTheme.errorColor;
+    
+    return OpenContainer(
+      transitionDuration: AppAnimations.medium,
+      closedElevation: 2,
+      closedShape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppTheme.borderRadius),
+      ),
+      closedColor: Theme.of(context).cardColor,
+      openColor: Theme.of(context).colorScheme.background,
+      closedBuilder: (context, action) => AnimatedCard(
+        margin: EdgeInsets.only(bottom: AppSpacing.md),
+        onTap: action,
+        child: Row(
+          children: [
+            Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                color: amountColor.withOpacity(0.1),
+                shape: BoxShape.circle,
+              ),
+              child: Center(
+                child: Text(
+                  transaction.categoryIcon,
+                  style: TextStyle(fontSize: 20),
+                ),
+              ),
+            ),
+            SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    transaction.description,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  SizedBox(height: AppSpacing.xs),
+                  Row(
+                    children: [
+                      Container(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: AppSpacing.sm,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Theme.of(context).colorScheme.surface,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          transaction.category,
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: Theme.of(context).colorScheme.onSurface.withOpacity(0.7),
+                          ),
+                        ),
+                      ),
+                      SizedBox(width: AppSpacing.sm),
+                      Text(
+                        transaction.shortDate,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurface.withOpacity(0.6),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                AnimatedMoneyCounter(
+                  amount: transaction.amount,
+                  prefix: isIncome ? '+' : '-',
+                  showCurrency: false,
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: amountColor,
+                  ),
+                ),
+                if (transaction.balance > 0) ...[
+                  SizedBox(height: 2),
+                  Text(
+                    'Bal: ${transaction.formattedBalance}',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurface.withOpacity(0.5),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+      openBuilder: (context, action) => _TransactionDetailsScreen(transaction: transaction),
+    );
+  }
+
+  void _showFilterDialog() {
+    _filterAnimationController.forward().then((_) {
+      _filterAnimationController.reverse();
+    });
+    
+    showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppTheme.borderRadius),
+          ),
+          title: Row(
+            children: [
+              Icon(Icons.filter_list_rounded, color: AppTheme.mpesaGreen),
+              SizedBox(width: AppSpacing.sm),
+              Text('Filter Transactions'),
+            ],
+          ),
+          content: StatefulBuilder(
+            builder: (context, setDialogState) {
+              return SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // Category filter
+                    DropdownButtonFormField<String>(
+                      value: _selectedCategory,
+                      decoration: InputDecoration(
+                        labelText: 'Category',
+                        prefixIcon: Icon(Icons.category_rounded),
+                      ),
+                      items: [
+                        DropdownMenuItem(
+                          value: null, 
+                          child: Text('All Categories'),
+                        ),
+                        ...Provider.of<AppProvider>(context, listen: false)
+                            .categories
+                            .map((category) => DropdownMenuItem(
+                                  value: category.name,
+                                  child: Text(category.name),
+                                )),
+                      ],
+                      onChanged: (value) {
+                        setDialogState(() {
+                          _selectedCategory = value;
+                        });
+                      },
+                    ),
+                    SizedBox(height: AppSpacing.md),
+                    
+                    // Type filter
+                    DropdownButtonFormField<TransactionType>(
+                      value: _selectedType,
+                      decoration: InputDecoration(
+                        labelText: 'Type',
+                        prefixIcon: Icon(Icons.swap_horiz_rounded),
+                      ),
+                      items: [
+                        DropdownMenuItem(
+                          value: null, 
+                          child: Text('All Types'),
+                        ),
+                        DropdownMenuItem(
+                          value: TransactionType.income, 
+                          child: Row(
+                            children: [
+                              Icon(Icons.trending_up, color: AppTheme.successColor, size: 16),
+                              SizedBox(width: AppSpacing.sm),
+                              Text('Income'),
+                            ],
+                          ),
+                        ),
+                        DropdownMenuItem(
+                          value: TransactionType.expense, 
+                          child: Row(
+                            children: [
+                              Icon(Icons.trending_down, color: AppTheme.errorColor, size: 16),
+                              SizedBox(width: AppSpacing.sm),
+                              Text('Expense'),
+                            ],
+                          ),
+                        ),
+                      ],
+                      onChanged: (value) {
+                        setDialogState(() {
+                          _selectedType = value;
+                        });
+                      },
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _selectedCategory = null;
+                  _selectedType = null;
+                  _selectedDateRange = null;
+                });
+                Navigator.pop(context);
+                HapticFeedback.lightImpact();
+              },
+              child: Text('Clear All'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                setState(() {});
+                Navigator.pop(context);
+                HapticFeedback.lightImpact();
+              },
+              child: Text('Apply'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _TransactionDetailsScreen extends StatelessWidget {
+  final MpesaTransaction transaction;
+
+  const _TransactionDetailsScreen({required this.transaction});
+
+  @override
+  Widget build(BuildContext context) {
+    final isIncome = transaction.type == TransactionType.income;
+    final amountColor = isIncome ? AppTheme.successColor : AppTheme.errorColor;
+    
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('Transaction Details'),
+        backgroundColor: AppTheme.mpesaGreen,
+        foregroundColor: Colors.white,
+      ),
+      body: SingleChildScrollView(
+        padding: EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Amount display
+            Center(
+              child: Column(
+                children: [
+                  Container(
+                    width: 80,
+                    height: 80,
+                    decoration: BoxDecoration(
+                      color: amountColor.withOpacity(0.1),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Center(
+                      child: Text(
+                        transaction.categoryIcon,
+                        style: TextStyle(fontSize: 32),
+                      ),
+                    ),
+                  ),
+                  SizedBox(height: AppSpacing.md),
+                  Text(
+                    '${isIncome ? '+' : '-'}${transaction.formattedAmount}',
+                    style: Theme.of(context).textTheme.headlineLarge?.copyWith(
+                      fontWeight: FontWeight.bold,
+                      color: amountColor,
+                    ),
+                  ),
+                  SizedBox(height: AppSpacing.sm),
+                  Container(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: AppSpacing.md,
+                      vertical: AppSpacing.sm,
+                    ),
+                    decoration: BoxDecoration(
+                      color: amountColor.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      transaction.type.name.toUpperCase(),
+                      style: TextStyle(
+                        color: amountColor,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            SizedBox(height: AppSpacing.xl),
+            
+            // Transaction details
+            Card(
+              child: Padding(
+                padding: EdgeInsets.all(AppSpacing.md),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Details',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    SizedBox(height: AppSpacing.md),
+                    _buildDetailRow(context, 'Description', transaction.description),
+                    _buildDetailRow(context, 'Category', transaction.category),
+                    _buildDetailRow(context, 'Date', transaction.formattedDate),
+                    if (transaction.reference.isNotEmpty)
+                      _buildDetailRow(context, 'Reference', transaction.reference),
+                    if (transaction.balance > 0)
+                      _buildDetailRow(context, 'Balance', transaction.formattedBalance),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDetailRow(BuildContext context, String label, String value) {
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: AppSpacing.sm),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 100,
+            child: Text(
+              '$label:',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: Theme.of(context).colorScheme.onSurface.withOpacity(0.7),
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
           ),
         ],
       ),
